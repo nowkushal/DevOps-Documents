@@ -43,6 +43,8 @@ class ListenService : Service() {
     private var audioThread: Thread? = null
     private var workThread: Thread? = null
     private var recognizer: OfflineRecognizer? = null
+    private var tamilRecognizer: OfflineRecognizer? = null
+    @Volatile private var mode = "auto"
     private val queue = LinkedBlockingQueue<FloatArray>(4)
     private val translators = HashMap<String, Translator>()
 
@@ -153,31 +155,22 @@ class ListenService : Service() {
 
     private fun runWorker() {
         try {
-            val whisper = OfflineWhisperModelConfig(
-                encoder = "whisper/encoder.int8.onnx",
-                decoder = "whisper/decoder.int8.onnx",
-                language = "",
-                task = "transcribe"
-            )
-            val model = OfflineModelConfig(
-                whisper = whisper,
-                tokens = "whisper/tokens.txt",
-                numThreads = 4,
-                debug = false,
-                modelType = "whisper"
-            )
-            val cfg = OfflineRecognizerConfig(
-                featConfig = FeatureConfig(sampleRate = sr, featureDim = 80),
-                modelConfig = model,
-                decodingMethod = "greedy_search"
-            )
-            recognizer = OfflineRecognizer(assets, cfg)
+            mode = getSharedPreferences("prefs", MODE_PRIVATE).getString("lang_mode", "auto") ?: "auto"
+            if (mode == "tamil") {
+                tamilRecognizer = buildRecognizer("whisper-ta", "ta")
+            } else {
+                recognizer = buildRecognizer("whisper", "")
+            }
         } catch (e: Throwable) {
             Bus.post("Speech model failed to load: ${e.message}")
             stopSelf()
             return
         }
-        Bus.post("Model ready. Listening now. Non-English speech will be translated to English.")
+        if (mode == "tamil") {
+            Bus.post("Model ready. Tamil only mode. Tamil speech will be translated to English.")
+        } else {
+            Bus.post("Model ready. Automatic mode. Non-English speech will be translated to English.")
+        }
         audioThread = Thread { runAudio() }.also { it.start() }
 
         while (active) {
@@ -188,6 +181,62 @@ class ListenService : Service() {
                 Bus.post("Error while processing speech: ${e.message}")
             }
         }
+    }
+
+    private fun buildRecognizer(dir: String, language: String): OfflineRecognizer {
+        val whisper = OfflineWhisperModelConfig(
+            encoder = "$dir/encoder.int8.onnx",
+            decoder = "$dir/decoder.int8.onnx",
+            language = language,
+            task = "transcribe"
+        )
+        val model = OfflineModelConfig(
+            whisper = whisper,
+            tokens = "$dir/tokens.txt",
+            numThreads = 4,
+            debug = false,
+            modelType = "whisper"
+        )
+        val cfg = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = sr, featureDim = 80),
+            modelConfig = model,
+            decodingMethod = "greedy_search"
+        )
+        return OfflineRecognizer(assets, cfg)
+    }
+
+    private fun decodeSegment(rec: OfflineRecognizer, seg: FloatArray): Pair<String, String> {
+        val stream = rec.createStream()
+        stream.acceptWaveform(seg, sr)
+        rec.decode(stream)
+        val result = rec.getResult(stream)
+        stream.release()
+        val text = result.text.trim()
+        val lang = result.lang.replace("<|", "").replace("|>", "").trim().lowercase()
+        return Pair(text, lang)
+    }
+
+    private fun tamilModel(): OfflineRecognizer? {
+        val ready = tamilRecognizer
+        if (ready != null) return ready
+        return try {
+            Bus.post("Loading the Tamil speech model, please wait.")
+            val built = buildRecognizer("whisper-ta", "ta")
+            tamilRecognizer = built
+            built
+        } catch (e: Throwable) {
+            Bus.post("Tamil speech model failed to load: ${e.message}")
+            null
+        }
+    }
+
+    /** Drops output that has almost no letters or is one short phrase repeated. */
+    private fun looksInvented(t: String): Boolean {
+        val letters = t.count { it.isLetter() }
+        if (letters < 2) return true
+        val words = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size >= 4 && words.toSet().size * 2 <= words.size) return true
+        return false
     }
 
     private fun runAudio() {
@@ -236,7 +285,7 @@ class ListenService : Service() {
                 sum += f * f
             }
             val rms = Math.sqrt(sum / n).toFloat()
-            val threshold = maxOf(0.015f, noise * 3f)
+            val threshold = maxOf(0.02f, noise * 3f)
 
             if (rms > threshold) {
                 if (!inSpeech) {
@@ -287,16 +336,23 @@ class ListenService : Service() {
     }
 
     private fun handle(seg: FloatArray) {
-        val rec = recognizer ?: return
-        val stream = rec.createStream()
-        stream.acceptWaveform(seg, sr)
-        rec.decode(stream)
-        val result = rec.getResult(stream)
-        stream.release()
-
-        val text = result.text.trim()
-        val lang = result.lang.replace("<|", "").replace("|>", "").trim().lowercase()
-        if (text.isEmpty() || lang == "en") return
+        var text: String
+        var lang: String
+        if (mode == "tamil") {
+            val tr = tamilRecognizer ?: return
+            text = decodeSegment(tr, seg).first
+            lang = "ta"
+        } else {
+            val rec = recognizer ?: return
+            val first = decodeSegment(rec, seg)
+            text = first.first
+            lang = first.second
+            if (lang == "ta") {
+                val tr = tamilModel()
+                if (tr != null) text = decodeSegment(tr, seg).first
+            }
+        }
+        if (text.isEmpty() || lang == "en" || looksInvented(text)) return
 
         val gender = PitchGender.detect(seg, sr)
         val tag = TranslateLanguage.fromLanguageTag(lang)
@@ -339,6 +395,7 @@ class ListenService : Service() {
     override fun onDestroy() {
         active = false
         val rec = recognizer
+        val trc = tamilRecognizer
         val a = audioThread
         val w = workThread
         val engine = tts
@@ -348,6 +405,7 @@ class ListenService : Service() {
             try { w?.join(10000) } catch (e: Throwable) {}
             if (w == null || !w.isAlive) {
                 try { rec?.release() } catch (e: Throwable) {}
+                try { trc?.release() } catch (e: Throwable) {}
             }
             for (t in tr) {
                 try { t.close() } catch (e: Throwable) {}

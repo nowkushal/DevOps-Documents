@@ -3,5 +3,6 @@ build/
 app/build/
 app/src/main/jniLibs/
 app/src/main/assets/whisper/
+app/src/main/assets/whisper-ta/
 app/src/main/kotlin/com/k2fsa/
 *.apk

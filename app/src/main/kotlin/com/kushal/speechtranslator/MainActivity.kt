@@ -58,6 +58,18 @@ class MainActivity : Activity() {
                 prefs.edit().putBoolean("voice", checked).apply()
             }
         }
+        val modeBtn = Button(this).apply {
+            fun label(): String =
+                if (prefs.getString("lang_mode", "auto") == "tamil") "Language: Tamil only (tap to change)"
+                else "Language: Automatic (tap to change)"
+            text = label()
+            setOnClickListener {
+                val next = if (prefs.getString("lang_mode", "auto") == "tamil") "auto" else "tamil"
+                prefs.edit().putString("lang_mode", next).apply()
+                text = label()
+                Bus.post("Language mode changed. Press Stop and then Start listening to apply it.")
+            }
+        }
         val start = Button(this).apply {
             text = "Start listening"
             setOnClickListener { startListening() }
@@ -94,6 +106,7 @@ class MainActivity : Activity() {
         root.addView(note, LinearLayout.LayoutParams(match, wrap))
         root.addView(swText, LinearLayout.LayoutParams(match, wrap))
         root.addView(swVoice, LinearLayout.LayoutParams(match, wrap))
+        root.addView(modeBtn, LinearLayout.LayoutParams(match, wrap))
         root.addView(start, LinearLayout.LayoutParams(match, wrap))
         root.addView(stop, LinearLayout.LayoutParams(match, wrap))
         root.addView(battery, LinearLayout.LayoutParams(match, wrap))

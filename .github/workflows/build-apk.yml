@@ -57,6 +57,28 @@ jobs:
           cp "sherpa-onnx-whisper-${MODEL}/${MODEL}-tokens.txt" "$A/tokens.txt"
           ls -l "$A"
 
+      - name: Fetch Tamil speech model
+        run: |
+          set -euo pipefail
+          BASE="https://huggingface.co/ippocode/indic-asr-onnx"
+          A=app/src/main/assets/whisper-ta
+          mkdir -p "$A"
+          curl -fsSL --retry 3 "https://huggingface.co/api/models/ippocode/indic-asr-onnx/tree/main/models/whisper-small-ta" -o ta-tree.json
+          cat ta-tree.json
+          jq -r '.[] | select(.type=="file") | .path' ta-tree.json > ta-files.txt
+          cat ta-files.txt
+          ENC=$(grep -E 'encoder.*onnx$' ta-files.txt | head -1)
+          DEC=$(grep -E 'decoder.*onnx$' ta-files.txt | head -1)
+          TOK=$(grep -E 'tokens.*txt$' ta-files.txt | head -1)
+          test -n "$ENC" && test -n "$DEC" && test -n "$TOK"
+          curl -fL --retry 3 -o "$A/encoder.int8.onnx" "$BASE/resolve/main/$ENC"
+          curl -fL --retry 3 -o "$A/decoder.int8.onnx" "$BASE/resolve/main/$DEC"
+          curl -fL --retry 3 -o "$A/tokens.txt" "$BASE/resolve/main/$TOK"
+          ls -l "$A"
+          test "$(stat -c%s "$A/encoder.int8.onnx")" -gt 1000000
+          test "$(stat -c%s "$A/decoder.int8.onnx")" -gt 1000000
+          test "$(stat -c%s "$A/tokens.txt")" -gt 1000
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
