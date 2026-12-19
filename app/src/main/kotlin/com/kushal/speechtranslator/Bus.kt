@@ -15,7 +15,7 @@ object Bus {
         listener?.invoke(line)
     }
 
-    fun setRunning(value: Boolean) {
+    fun changeRunning(value: Boolean) {
         running = value
         statusListener?.invoke(value)
     }

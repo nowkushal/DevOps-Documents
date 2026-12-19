@@ -60,7 +60,7 @@ class ListenService : Service() {
         if (active) return START_NOT_STICKY
         startInForeground()
         active = true
-        Bus.setRunning(true)
+        Bus.changeRunning(true)
         Bus.post("Starting. Loading the speech model, please wait.")
         initVoiceEngine()
         workThread = Thread { runWorker() }.also { it.start() }
@@ -357,7 +357,7 @@ class ListenService : Service() {
                 engine?.shutdown()
             } catch (e: Throwable) {}
         }.start()
-        Bus.setRunning(false)
+        Bus.changeRunning(false)
         Bus.post("Stopped.")
         super.onDestroy()
     }
